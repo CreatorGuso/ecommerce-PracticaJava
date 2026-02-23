@@ -1,0 +1,9 @@
+# Maven
+target/
+*.jar
+
+# Logs
+*.log
+
+# Variables de entorno
+.env

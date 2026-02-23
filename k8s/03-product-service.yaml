@@ -1,0 +1,206 @@
+# ──────────────────────────────────────────────
+# PRODUCT SERVICE - ConfigMap, Secret, DB y App
+# ──────────────────────────────────────────────
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: productdb-config
+  namespace: ecommerce
+data:
+  POSTGRES_DB: productdb
+  POSTGRES_USER: postgres
+
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: productdb-secret
+  namespace: ecommerce
+type: Opaque
+stringData:
+  POSTGRES_PASSWORD: postgres
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: productdb-init-sql
+  namespace: ecommerce
+data:
+  init.sql: |
+    CREATE TABLE IF NOT EXISTS products (
+        id BIGSERIAL PRIMARY KEY,
+        name VARCHAR(150) NOT NULL,
+        description VARCHAR(500),
+        price NUMERIC(10, 2) NOT NULL,
+        stock INTEGER NOT NULL DEFAULT 0,
+        category VARCHAR(100) NOT NULL,
+        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT chk_price_positive CHECK (price > 0),
+        CONSTRAINT chk_stock_positive CHECK (stock >= 0)
+    );
+    CREATE INDEX IF NOT EXISTS idx_products_category ON products(category);
+    INSERT INTO products (name, description, price, stock, category) VALUES
+    ('Laptop Dell XPS 15', 'Laptop profesional 15 pulgadas, Intel i7, 16GB RAM', 1299.99, 10, 'Computadoras'),
+    ('Monitor LG 27"', 'Monitor IPS 4K 27 pulgadas', 999.99, 15, 'Monitores'),
+    ('Teclado Mecánico Logitech', 'Teclado mecánico RGB inalámbrico', 399.99, 30, 'Periféricos'),
+    ('Mouse Razer DeathAdder', 'Mouse gaming 16000 DPI', 799.99, 25, 'Periféricos'),
+    ('Auriculares Sony WH-1000XM5', 'Auriculares noise cancelling', 399.00, 20, 'Audio'),
+    ('Webcam Logitech C920', 'Webcam Full HD 1080p', 199.99, 40, 'Periféricos'),
+    ('SSD Samsung 1TB', 'SSD NVMe M.2 1TB', 149.99, 50, 'Almacenamiento'),
+    ('RAM Corsair 32GB', 'Memoria DDR5 32GB 5600MHz', 249.99, 35, 'Componentes'),
+    ('Placa de Video RTX 4070', 'NVIDIA GeForce RTX 4070 12GB', 699.99, 8, 'Componentes'),
+    ('Router WiFi 6 ASUS', 'Router AX6000 WiFi 6 doble banda', 179.99, 22, 'Redes');
+
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: productdb-pvc
+  namespace: ecommerce
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: productdb
+  namespace: ecommerce
+  labels:
+    app: productdb
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: productdb
+  template:
+    metadata:
+      labels:
+        app: productdb
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:15-alpine
+          ports:
+            - containerPort: 5432
+          envFrom:
+            - configMapRef:
+                name: productdb-config
+            - secretRef:
+                name: productdb-secret
+          volumeMounts:
+            - name: productdb-data
+              mountPath: /var/lib/postgresql/data
+            - name: init-sql
+              mountPath: /docker-entrypoint-initdb.d
+          resources:
+            requests:
+              memory: "128Mi"
+              cpu: "100m"
+            limits:
+              memory: "256Mi"
+              cpu: "250m"
+      volumes:
+        - name: productdb-data
+          persistentVolumeClaim:
+            claimName: productdb-pvc
+        - name: init-sql
+          configMap:
+            name: productdb-init-sql
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: productdb
+  namespace: ecommerce
+spec:
+  selector:
+    app: productdb
+  ports:
+    - port: 5432
+      targetPort: 5432
+  type: ClusterIP
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: product-service
+  namespace: ecommerce
+  labels:
+    app: product-service
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: product-service
+  template:
+    metadata:
+      labels:
+        app: product-service
+    spec:
+      containers:
+        - name: product-service
+          image: product-service:latest
+          imagePullPolicy: Never
+          ports:
+            - containerPort: 8082
+          env:
+            - name: DB_HOST
+              value: "productdb"
+            - name: DB_PORT
+              value: "5432"
+            - name: DB_NAME
+              value: "productdb"
+            - name: DB_USER
+              valueFrom:
+                configMapKeyRef:
+                  name: productdb-config
+                  key: POSTGRES_USER
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: productdb-secret
+                  key: POSTGRES_PASSWORD
+          resources:
+            requests:
+              memory: "256Mi"
+              cpu: "250m"
+            limits:
+              memory: "512Mi"
+              cpu: "500m"
+          readinessProbe:
+            httpGet:
+              path: /api/products
+              port: 8082
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /api/products
+              port: 8082
+            initialDelaySeconds: 60
+            periodSeconds: 20
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: product-service
+  namespace: ecommerce
+spec:
+  selector:
+    app: product-service
+  ports:
+    - port: 8082
+      targetPort: 8082
+      nodePort: 30082
+  type: NodePort
